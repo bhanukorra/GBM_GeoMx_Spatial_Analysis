@@ -1,0 +1,14 @@
+# Input data and results stay out of the repository
+data/
+results/
+*.dcc
+
+# R
+.Rhistory
+.RData
+.Rproj.user/
+*.Rproj
+
+# Python
+__pycache__/
+*.pyc

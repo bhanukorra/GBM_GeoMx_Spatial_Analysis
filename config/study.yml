@@ -1,0 +1,102 @@
+# Study settings. Everything that is specific to this data set lives here; the code in R/ and analysis/
+# only reads these values. To run the pipeline on another GeoMx WTA study, edit this file.
+#
+# Relative paths are relative to the repository root. GEOMX_DATA_DIR and GEOMX_RESULTS_DIR, if set,
+# replace data_dir and results_dir.
+
+data_dir: data
+results_dir: results
+seed: 42
+
+# Input files, relative to data_dir
+inputs:
+  dcc_dir: dcc                                  # one .dcc file per ROI (all .dcc files in the folder are read)
+  pkc_file: Hs_R_NGS_WTA_v1.0.pkc               # GeoMx probe kit configuration
+  annotation_file: annotation.xlsx              # one row per ROI
+  lm22_matrix: LM22_signature_matrix.RDS        # CIBERSORT LM22 matrix (genes x 22 cell types)
+  single_cell_counts: GSE229779/GSE229779_countsMatrix_sampled.tsv.gz
+  single_cell_metadata: GSE229779/GSE229779_cellMetadata_sampled.tsv.gz
+
+# Annotation sheet
+annotation:
+  sample_column: Sample_ID        # ROI ID = DCC file name without ".dcc"
+  block_column: Patient_ID        # tissue core; ROIs from the same core are not independent
+  variables:                      # sample variables used in the comparisons
+    Condition:
+      column: Biological_Group
+      values: {One_Surg: Primary, Two_Surg: Recurrent}   # annotation value -> name used in the analysis
+    Niche:
+      column: Niche
+      values: {Glut+: Glut+, panCK+: panCK+}
+
+# Comparisons. log2 fold changes and score differences are always `test` minus `reference`.
+#   subset: only ROIs with these values are used
+#   block:  duplicate_correlation = the block (core) is a random effect, used when each core belongs to
+#           one group only; fixed = the block is a fixed effect, used when each core has ROIs in both groups
+comparisons:
+  C1: {label: "rGBM vs pGBM, all ROIs", variable: Condition, reference: Primary, test: Recurrent, subset: {}, block: duplicate_correlation}
+  C2: {label: "rGBM vs pGBM, GLUT1- ROIs", variable: Condition, reference: Primary, test: Recurrent, subset: {Niche: panCK+}, block: duplicate_correlation}
+  C3: {label: "rGBM vs pGBM, GLUT1+ ROIs", variable: Condition, reference: Primary, test: Recurrent, subset: {Niche: Glut+}, block: duplicate_correlation}
+  C4: {label: "GLUT1- vs GLUT1+ in pGBM", variable: Niche, reference: Glut+, test: panCK+, subset: {Condition: Primary}, block: fixed}
+  C5: {label: "GLUT1- vs GLUT1+ in rGBM", variable: Niche, reference: Glut+, test: panCK+, subset: {Condition: Recurrent}, block: fixed}
+
+# Segment, probe and gene QC (GeomxTools), then Q3 normalization
+qc:
+  segment:                        # passed to GeomxTools::setSegmentQCFlags()
+    minSegmentReads: 1000
+    percentTrimmed: 80
+    percentStitched: 80
+    percentAligned: 75
+    percentSaturation: 50
+    minNegativeCount: 1
+    maxNTCCount: 9000
+  remove_flags: [LowReads, LowTrimmed, LowStitched, LowAligned, LowSaturation]   # LowNegatives and HighNTC are only reported
+  probe:                          # passed to GeomxTools::setBioProbeQCFlags(); probes flagged LowProbeRatio are dropped
+    minProbeRatio: 0.1
+    percentFailGrp: 20
+  loq_multiplier: 4               # LOQ per ROI = multiplier x geometric mean of the negative probes
+  min_detection_fraction: 0.10    # keep genes above LOQ in at least this fraction of ROIs
+
+# Differential expression (edgeR filterByExpr + limma-voom, robust eBayes) and enrichment
+differential_expression:
+  log2fc_cutoff: 0.5
+  fdr_cutoff: 0.1
+  gsea:
+    collections:                  # MSigDB collection / subcollection (msigdbr names)
+      Hallmark: {collection: H}
+      KEGG: {collection: C2, subcollection: "CP:KEGG_LEGACY"}
+      Reactome: {collection: C2, subcollection: "CP:REACTOME"}
+      Oncogenic: {collection: C6}
+    min_size: 10
+    max_size: 500
+    permutations: 10000           # fgsea nPermSimple; P values near the cutoff need many permutations to be stable
+    fdr_cutoff: 0.05
+  ora:
+    databases: [GO_BP, GO_MF, GO_CC, KEGG, Reactome]   # KEGG needs internet access
+    min_genes: 5
+    fdr_cutoff: 0.05
+
+# Cell-type deconvolution
+deconvolution:
+  safetme:
+    background_quantile: 0.05     # background = this quantile of each ROI's expression over the signature genes
+  single_cell:
+    cell_id_column: cellID
+    cell_type_column: CellType
+    subtype_column: Neftel_State  # replaces the cell type for the cells listed in subtype_for
+    subtype_for: Neoplastic
+    min_cells: 15
+    min_genes: 100
+  cibersort:
+    permutations: 100
+    quantile_normalization: false
+
+progeny:
+  top_genes: 100
+
+# BulkSignalR differential ligand-receptor inference (needs R >= 4.5)
+bulksignalr:
+  max_pval: [0.05, 0.1, 0.2]      # applied to each gene's BH-adjusted P from the limma-voom step
+  min_log2fc: 0.5
+  min_lr_found: 40
+  reference: REACTOME-GOBP
